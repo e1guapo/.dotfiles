@@ -33,6 +33,41 @@ a few replugs, check `journalctl -k` for the same `possible UCSI driver bug N`
 message to confirm it's this issue before looking elsewhere (e.g. a bad cable
 or dock power brick).
 
+## Periodic Monitor Flicker While Docked (Not Just on Connect)
+
+### Symptoms
+
+The external monitor briefly flashes while docked, well after the initial
+connection has settled — not the one-time flash expected during DP-MST link
+establishment (see below), but a recurring flicker during normal use.
+
+### Cause
+
+Confirmed hardware-level, not software: `journalctl -k -f` shows nothing at
+all at the moment of the flash, even with DRM debug tracing enabled
+(`echo 0x1e | sudo tee /sys/module/drm/parameters/debug`, which logs every
+atomic commit including routine cursor-blink plane updates). No DRM, UCSI,
+USB, or Thunderbolt event of any kind coincides with the flicker.
+
+A USB device reset on the dock (e.g. `usb 5-2.1.3: reset high-speed USB
+device ... using xhci_hcd`, a Logitech C920 webcam autosuspend/resume
+failure) was initially suspected as a plausible mechanism — a reset on the
+dock's shared hub could in theory disturb the Thunderbolt link carrying the
+DP tunnel — but this did **not** correlate with an actual observed flash and
+was ruled out.
+
+Because nothing is observable at the OS level, the cause is downstream of
+anything Linux can see or fix: most likely marginal DP-MST cable/connector
+signal integrity, the monitor's own firmware doing periodic internal
+recalibration, or power noise on the dock. Don't spend time re-investigating
+this from `dmesg`/`journalctl` — that path has been exhausted.
+
+### Fix
+
+None available from the OS side. To narrow it down further, isolate
+physically: try a different DP cable/port on the dock, or test the monitor
+on a different input source.
+
 ## External Monitor Not Detected (Thunderbolt Dock)
 
 The ThinkPad X1 uses a Thunderbolt 3 dock (Lenovo ThinkPad TB3 Dock) with DisplayPort
