@@ -1,5 +1,38 @@
 # X1 Troubleshooting
 
+## Dock Charging Not Detected Until Multiple Replugs
+
+### Symptoms
+
+After connecting the Thunderbolt dock, the laptop doesn't register AC power —
+`cat /sys/class/power_supply/AC/online` reads `0` and the battery icon still
+shows "on battery" — even though the dock is fully seated. Disconnecting and
+reconnecting the cable one or more times eventually makes it register.
+
+### Cause
+
+`dmesg`/`journalctl -k` shows `ucsi_acpi USBC000:00: possible UCSI driver bug 4`
+around the failed connect. This is a known upstream kernel/firmware race in the
+`ucsi_acpi` driver: the embedded controller (EC) doesn't answer a UCSI PPM
+command correctly during that particular connector-state transition, so the
+kernel's UCSI state machine never gets a valid status and no `power_supply`
+uevent fires. It is not a missed udev event — there is nothing in sysfs to
+re-trigger, because the driver itself never received a usable connector state
+that cycle. Tracked upstream at
+[kernel bugzilla #217960](https://bugzilla.kernel.org/show_bug.cgi?id=217960)
+and still an open problem as of recent (2026) LKML threads; one proposed fix
+is disabling `ucsi_acpi` entirely on affected Lenovo firmware, but that risks
+breaking Thunderbolt alt-mode/dock enumeration that currently works fine here.
+
+### Fix
+
+None at the dotfiles/udev level — this needs an upstream kernel fix. Each
+unplug/replug just gives the EC another chance to answer the UCSI command
+correctly, which is why it eventually self-resolves. If it doesn't clear after
+a few replugs, check `journalctl -k` for the same `possible UCSI driver bug N`
+message to confirm it's this issue before looking elsewhere (e.g. a bad cable
+or dock power brick).
+
 ## External Monitor Not Detected (Thunderbolt Dock)
 
 The ThinkPad X1 uses a Thunderbolt 3 dock (Lenovo ThinkPad TB3 Dock) with DisplayPort
