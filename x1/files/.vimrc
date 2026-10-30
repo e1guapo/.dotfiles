@@ -52,6 +52,26 @@ Plug 'cocopon/iceberg.vim'
   call plug#end()
 endif
 
+" gutentags: keep indexing scoped.
+" Unconfigured, gutentags walks up to the first default project root it finds
+" -- in a nested workspace that can be the parent of the repo -- and runs
+" ctags -R over everything below it, binaries and build artifacts included.
+" Against a 41G tree that drove vim to 8G RSS, filled zram, and pinned all
+" cores in kernel reclaim until the OOM killer started reaping processes.
+let g:gutentags_add_default_project_roots = 0
+let g:gutentags_project_root = ['.git']
+" Index only git-tracked files, so untracked binaries and corpora never get
+" walked. This is the setting that actually bounds the work.
+let g:gutentags_file_list_command = {
+      \ 'markers': {
+      \   '.git': 'git ls-files',
+      \ },
+      \ }
+" Generated tag files live outside the repos (the old in-tree one hit 280M).
+let g:gutentags_cache_dir = expand('~/.cache/vim/ctags')
+let g:gutentags_ctags_exclude = ['*.min.js', 'node_modules', 'target', 'build',
+      \ 'dist', '.git', '*.so', '*.o', '*.a', '*.bin', '*.elf', '*.apk']
+
 " rustfmt configuration
 let g:rustfmt_autosave = 0
 let g:rustfmt_emit_files = 1
@@ -298,8 +318,11 @@ nnoremap <leader>cc :set colorcolumn=<cr>
 "set number! relativenumber!
 
 set tags=./tags
-autocmd BufRead *.rs :setlocal tags=./rusty-tags.vi;/
-autocmd BufWritePost *.rs :silent! exec "!rusty-tags vi --quiet --start-dir=" . expand('%:p:h') . "&" | redraw!
+" rusty-tags on every *.rs write kicked off a second full re-index that
+" stacked on top of gutentags' own run. gutentags (configured above, and
+" bounded by git ls-files) already covers Rust, so this is redundant.
+" autocmd BufRead *.rs :setlocal tags=./rusty-tags.vi;/
+" autocmd BufWritePost *.rs :silent! exec "!rusty-tags vi --quiet --start-dir=" . expand('%:p:h') . "&" | redraw!
 
 " buffer navigation
 nnoremap <Leader>h :bprevious<CR>
@@ -308,7 +331,9 @@ nnoremap <Leader>k :bfirst<CR>
 nnoremap <Leader>j :blast<CR>
 
 " fzf and ripgrep mappings
-nnoremap <C-i> :Files<CR>
+" Do NOT map <C-i>: terminals send the same byte (0x09) for Ctrl-I and Tab,
+" so mapping it makes every normal-mode <Tab> launch a full-tree fzf scan.
+nnoremap <Leader>f :Files<CR>
 nnoremap <C-p> :Rg<CR>
 
 " NERDTree stuff
