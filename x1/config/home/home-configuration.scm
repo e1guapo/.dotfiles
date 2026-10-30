@@ -8,6 +8,7 @@
 
 (use-modules (gnu home)
              (gnu packages)
+             (gnu packages gcc)
              (gnu services)
              (guix gexp)
              (gnu home services)
@@ -47,7 +48,21 @@
   ;; Below is the list of packages that will show up in your
   ;; Home profile, under ~/.guix-home/profile.
   (packages (append
-              (list font-dejavu-sans-mono-nerd)
+              (list font-dejavu-sans-mono-nerd
+
+                    ;; libgcc_s.so.1 (+ libstdc++, libgomp, libatomic) into
+                    ;; profile/lib, which LD_LIBRARY_PATH already points at.
+                    ;; The gcc packages are hidden, so there is no "gcc:lib"
+                    ;; specification -- it must be referenced from Scheme.
+                    ;; Deliberately NOT "gcc-toolchain": that ships bin/gcc,
+                    ;; bin/ld & co and shadows the host toolchain (see the
+                    ;; rust note below). The "lib" output has no bin/.
+                    ;; gcc-15, not the default gcc-14: profile/lib is on
+                    ;; LD_LIBRARY_PATH, so its libstdc++ wins over Fedora's
+                    ;; for every host binary too. gcc-14 tops out at
+                    ;; GLIBCXX_3.4.33 and would break Fedora 42 C++ binaries
+                    ;; that need 3.4.34; gcc-15 matches Fedora's gcc.
+                    (list gcc-15 "lib"))
               (specifications->packages (list "meld"
 
                         "alacritty"
@@ -57,11 +72,16 @@
                         ;; "coreutils"
                         ;; "bash"
 
-                        ;; android stuff
-                        "git-repo"
-
                         ;; blaze/flint
                         "lmdb"
+
+                        ;; git stuff
+                        "git"
+                        "git-lfs"
+                        "git-filter-repo"
+
+                        ;; android stuff
+                        "git-repo"
 
                         ;; RS BBN access
                         "keepassxc"
@@ -109,9 +129,7 @@
                         "node"
                         "openjdk@23.0.2:jdk"
                         "gradle"
-                        "git-lfs" ;; uncomment when not broken (ruby-activesupport test failing)
                         "gnupg"
-                        "git"
                         "direnv"
                         "cmake"
                         "texlive"
@@ -123,6 +141,7 @@
                         "python"
                         "python-virtualenv"
                         "python-packaging"
+                        "python-pytest"
                         "texlive-inconsolata-nerd-font"
                         "universal-ctags"
                         "curl"
