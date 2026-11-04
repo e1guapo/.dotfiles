@@ -63,7 +63,7 @@ XFCE Power Manager settings are automatically configured via `files/scripts/conf
 - `dpms-on-ac-off: 20` - Turn off display after 20 minutes on AC power
 - `dpms-on-battery-sleep: 30` - Sleep display after 30 minutes on battery
 - `dpms-on-battery-off: 40` - Turn off display after 40 minutes on battery
-- `profile-on-ac: performance` - Use performance profile when plugged in
+- `profile-on-ac: performance` - Use performance profile when plugged in. **Note:** this does more than CPU scaling. It routes through power-profiles-daemon and `tuned-ppd` to tuned's `throughput-performance` profile, which also sets `vm.swappiness=10` and `vm.dirty_ratio=40` — server values that are actively harmful on a zram-only laptop. `files/etc/sysctl.d/90-zram-swappiness.conf` overrides both; see "Memory pressure policy" below.
 - `lid-action-on-ac: 1` (suspend) - Prevents hibernate attempt on lid close
 - `lid-action-on-battery: 1` (suspend) - Same as above
 - `sleep-button-action: 1` (suspend) - Prevents hibernate on sleep button
@@ -73,7 +73,22 @@ XFCE Power Manager settings are automatically configured via `files/scripts/conf
 
 **Logind lid policy (system-level):**
 - Install `files/etc/systemd/logind.conf.d/50-lid-switch.conf` to `/etc/systemd/logind.conf.d/` to suspend on lid close, but ignore lid events on AC power or when docked.
-  - Helper: run `files/scripts/install_logind_lid_policy.sh` to install the drop-in and restart logind.
+  - Helper: run `scripts/install_logind_lid_policy.sh` to install the drop-in and restart logind.
+
+**Memory pressure policy (system-level):**
+
+```
+./scripts/install_memory_policy.sh
+```
+
+Installs two drop-ins and applies both immediately (no reboot):
+
+- `files/etc/systemd/system/user.slice.d/50-memory-policy.conf` — `MemoryHigh=24G` on `user.slice`. A *soft* ceiling: exceeding it throttles the allocating process and forces reclaim inside the slice rather than killing anything, so a runaway process gets slow instead of taking the desktop down with it.
+- `files/etc/sysctl.d/90-zram-swappiness.conf` — `vm.swappiness=180` and `vm.dirty_ratio=20`, undoing the server-oriented values the `performance` AC profile pulls in via tuned (see above).
+
+**Run it once for initial setup, then only when either of those two files changes.** It is not needed per boot or per login: `/etc/systemd/system/` and `/etc/sysctl.d/` persist, and systemd re-reads both at boot. This is unlike `install_selinux_policy.sh`, which must be re-run after each root `guix pull`.
+
+Background: `systemd-oomd` is running but monitors nothing, because every slice is left at `ManagedOOM*=auto` and `systemd-oomd-defaults` is not installed on the i3 spin. Installing that package would not help much either — its drop-ins cover `system.slice` and the user manager's `app.slice`, whereas anything launched from a terminal under i3 lives in `user.slice/user-1000.slice/session-N.scope`.
 
 **Troubleshooting:** See `TROUBLESHOOTING.md` for external monitor and unexpected shutdown issues.
 
