@@ -81,12 +81,23 @@ XFCE Power Manager settings are automatically configured via `files/scripts/conf
 ./scripts/install_memory_policy.sh
 ```
 
-Installs two drop-ins and applies both immediately (no reboot):
+Installs three files:
 
-- `files/etc/systemd/system/user.slice.d/50-memory-policy.conf` — `MemoryHigh=24G` on `user.slice`. A *soft* ceiling: exceeding it throttles the allocating process and forces reclaim inside the slice rather than killing anything, so a runaway process gets slow instead of taking the desktop down with it.
-- `files/etc/sysctl.d/90-zram-swappiness.conf` — `vm.swappiness=180` and `vm.dirty_ratio=20`, undoing the server-oriented values the `performance` AC profile pulls in via tuned (see above).
+- `files/etc/systemd/system/user.slice.d/50-memory-policy.conf` — `MemoryHigh=24G` on `user.slice`. A *soft* ceiling: exceeding it throttles the allocating process and forces reclaim inside the slice rather than killing anything, so a runaway process gets slow instead of taking the desktop down with it. Applied immediately.
+- `files/etc/sysctl.d/90-zram-swappiness.conf` — `vm.swappiness=180` and `vm.dirty_ratio=20`, undoing the server-oriented values the `performance` AC profile pulls in via tuned (see above). Applied immediately.
+- `files/etc/systemd/zram-generator.conf` — `zram-size = ram / 2` (~15.4G) and `compression-algorithm = zstd`, shadowing Fedora's stock `min(ram, 8192)` + lzo-rle. **Takes effect on the next boot only** — resizing a live zram device requires `swapoff`, which faults every swapped page back into RAM at once, so the installer deliberately does not do it for you.
 
-**Run it once for initial setup, then only when either of those two files changes.** It is not needed per boot or per login: `/etc/systemd/system/` and `/etc/sysctl.d/` persist, and systemd re-reads both at boot. This is unlike `install_selinux_policy.sh`, which must be re-run after each root `guix pull`.
+**Run it once for initial setup, then only when one of those three files changes.** It is not needed per boot or per login: `/etc/systemd/system/`, `/etc/sysctl.d/` and `/etc/systemd/zram-generator.conf` persist, and systemd re-reads all of them at boot. This is unlike `install_selinux_policy.sh`, which must be re-run after each root `guix pull`.
+
+**On "swap is almost full" (zram at ~100%):** usually not a fault. With `vm.swappiness=180` the kernel is *meant* to push cold anonymous pages into zram, so a full device is the expected steady state after a week or two of uptime. Check the real numbers before acting:
+
+```
+zramctl                  # TOTAL is the real RAM bill, not DISKSIZE
+cat /proc/pressure/memory # full avg10 under ~10 means no thrashing
+free -h                   # "available" is the number that matters
+```
+
+If `available` RAM is healthy and PSI is near zero, nothing is wrong — the compressed pages are cold and cheap (measured 2.6x with lzo-rle, so 7.9G of swap cost 3.0G of RAM). What a pinned-full device *does* cost is headroom: with no free swap the kernel's cheap reclaim target is gone, and the next spike skips compression and goes to dropping page cache, then OOM. That is what the `ram / 2` sizing above is for. To find the hog: `for f in /proc/[0-9]*/status; do awk '/^Name:/{n=$2} /^VmSwap:/{if($2>0) print n, $2}' "$f"; done | awk '{s[$1]+=$2} END {for (k in s) print s[k]/1024" MB", k}' | sort -rn | head`. In practice it is Brave; restarting it reclaims most of the device.
 
 Background: `systemd-oomd` is running but monitors nothing, because every slice is left at `ManagedOOM*=auto` and `systemd-oomd-defaults` is not installed on the i3 spin. Installing that package would not help much either — its drop-ins cover `system.slice` and the user manager's `app.slice`, whereas anything launched from a terminal under i3 lives in `user.slice/user-1000.slice/session-N.scope`.
 
