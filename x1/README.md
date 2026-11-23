@@ -81,13 +81,14 @@ XFCE Power Manager settings are automatically configured via `files/scripts/conf
 ./scripts/install_memory_policy.sh
 ```
 
-Installs three files:
+Installs four files:
 
-- `files/etc/systemd/system/user.slice.d/50-memory-policy.conf` — `MemoryHigh=24G` on `user.slice`. A *soft* ceiling: exceeding it throttles the allocating process and forces reclaim inside the slice rather than killing anything, so a runaway process gets slow instead of taking the desktop down with it. Applied immediately.
+- `files/etc/systemd/system/user.slice.d/50-memory-policy.conf` — `MemoryHigh=21G` plus `MemoryMax=23G` on `user.slice`. `MemoryHigh` is a *soft* ceiling: exceeding it throttles the allocating process and forces reclaim inside the slice rather than killing anything, so a runaway process gets slow instead of taking the desktop down with it. `MemoryMax` is the hard backstop that guarantees the throttle cannot livelock the session — see the livelock note below, and the file's own comment for how both numbers are derived. Applied immediately.
 - `files/etc/sysctl.d/90-zram-swappiness.conf` — `vm.swappiness=180` and `vm.dirty_ratio=20`, undoing the server-oriented values the `performance` AC profile pulls in via tuned (see above). Applied immediately.
+- `files/etc/sysctl.d/91-sysrq.conf` — `kernel.sysrq=244`, up from Fedora's stock `16` (sync only). Enables the full REISUB sequence, and in particular `Alt+SysRq+F` to invoke the OOM killer by hand. This is the escape hatch from a wedged session; see the livelock note below. Applied immediately.
 - `files/etc/systemd/zram-generator.conf` — `zram-size = ram / 2` (~15.4G) and `compression-algorithm = zstd`, shadowing Fedora's stock `min(ram, 8192)` + lzo-rle. **Takes effect on the next boot only** — resizing a live zram device requires `swapoff`, which faults every swapped page back into RAM at once, so the installer deliberately does not do it for you.
 
-**Run it once for initial setup, then only when one of those three files changes.** It is not needed per boot or per login: `/etc/systemd/system/`, `/etc/sysctl.d/` and `/etc/systemd/zram-generator.conf` persist, and systemd re-reads all of them at boot. This is unlike `install_selinux_policy.sh`, which must be re-run after each root `guix pull`.
+**Run it once for initial setup, then only when one of those four files changes.** It is not needed per boot or per login: `/etc/systemd/system/`, `/etc/sysctl.d/` and `/etc/systemd/zram-generator.conf` persist, and systemd re-reads all of them at boot. This is unlike `install_selinux_policy.sh`, which must be re-run after each root `guix pull`.
 
 **On "swap is almost full" (zram at ~100%):** usually not a fault. With `vm.swappiness=180` the kernel is *meant* to push cold anonymous pages into zram, so a full device is the expected steady state after a week or two of uptime. Check the real numbers before acting:
 
@@ -97,9 +98,30 @@ cat /proc/pressure/memory # full avg10 under ~10 means no thrashing
 free -h                   # "available" is the number that matters
 ```
 
-If `available` RAM is healthy and PSI is near zero, nothing is wrong — the compressed pages are cold and cheap (measured 2.6x with lzo-rle, so 7.9G of swap cost 3.0G of RAM). What a pinned-full device *does* cost is headroom: with no free swap the kernel's cheap reclaim target is gone, and the next spike skips compression and goes to dropping page cache, then OOM. That is what the `ram / 2` sizing above is for. To find the hog: `for f in /proc/[0-9]*/status; do awk '/^Name:/{n=$2} /^VmSwap:/{if($2>0) print n, $2}' "$f"; done | awk '{s[$1]+=$2} END {for (k in s) print s[k]/1024" MB", k}' | sort -rn | head`. In practice it is Brave; restarting it reclaims most of the device.
+If `available` RAM is healthy and PSI is near zero, nothing is wrong — the compressed pages are cold and cheap (measured **3.52x with zstd**, so a full 15.0G of swap costs 4.3G of RAM; the earlier lzo-rle figure was 2.6x). What a pinned-full device *does* cost is headroom: with no free swap the kernel's cheap reclaim target is gone, and the next spike skips compression and goes to dropping page cache, then OOM. The `ram / 2` sizing above was meant to buy that headroom back, and only partly does: measured at 7 days uptime on Nov 23 2026, the 15.41G device was also pinned full (1.8 MiB free), so doubling it bought time, not a permanent reserve. Treat a full device as the expected state and rely on `MemoryMax` as the actual backstop. To find the hog: `for f in /proc/[0-9]*/status; do awk '/^Name:/{n=$2} /^VmSwap:/{if($2>0) print n, $2}' "$f"; done | awk '{s[$1]+=$2} END {for (k in s) print s[k]/1024" MB", k}' | sort -rn | head`. In practice it is Brave; restarting it reclaims most of the device. Measured Nov 23 2026, before and after a restart: `user.slice` resident 18.2G → 10.6G, free swap 700K → 14.4G. Note that resident charge *falls* when swap frees up — anon pages that could not compress out while the device was full were being held resident, so a full device inflates `memory.current` as well as costing headroom.
 
 Background: `systemd-oomd` is running but monitors nothing, because every slice is left at `ManagedOOM*=auto` and `systemd-oomd-defaults` is not installed on the i3 spin. Installing that package would not help much either — its drop-ins cover `system.slice` and the user manager's `app.slice`, whereas anything launched from a terminal under i3 lives in `user.slice/user-1000.slice/session-N.scope`.
+
+**`MemoryHigh` can livelock the session (Nov 16 2026)** — this is why `MemoryMax` is now set alongside it. `MemoryHigh` throttles and stalls; it never kills. If `user.slice` reaches the ceiling while zram has no free headroom, reclaim inside the slice makes no progress, every process in the session parks there, and because the cgroup absorbs the pressure the global OOM killer is never invoked. Nothing ends the deadlock on its own.
+
+What that looks like, and how to recognise it after the fact: the session is frozen but `system.slice` is unaffected, so the journal keeps logging cron, NetworkManager and sssd normally — and contains **no** OOM kill, no `systemd-oomd` action, no hung-task warning. The giveaway is a long gap with zero writes to `/home` while `/var/log` keeps ticking:
+
+```
+find /home/$USER -xdev -newermt "<start>" ! -newermt "<end>" | wc -l   # 0 = session made no progress
+journalctl -b -1 -S "<start>"                                          # system services fine throughout
+```
+
+In the Nov 16 case the trigger was a vim predating the `01714d5` gutentags fix, still alive on a 66-day uptime, re-indexing a 4.7G / 18.5M-tag file into a repo root on every write. Writes to `/home` stopped at 12:22; the journal ran clean until the power was cut at 14:26. Everything written after 12:22 was lost, because no btrfs transaction committed once writeback stalled.
+
+Recovery is `Alt+SysRq+F` (needs `91-sysrq.conf` above), repeated if necessary, to make the kernel pick an OOM victim; failing that REISUB for a clean shutdown. Neither was available during the incident — `kernel.sysrq` was at Fedora's stock `16`, so a hard power-down was the only option.
+
+Two things now guard against a repeat, and they are independent: `MemoryMax=23G` makes the kernel kill inside the slice rather than stall forever, and `kernel.sysrq=244` gives a manual way out if it stalls anyway. Don't remove one on the grounds that the other exists. A userspace killer (`earlyoom`) remains the option if `MemoryMax` turns out to fire too late; it acts on free RAM rather than a cgroup limit, so it is unaffected by the i3 session-scope problem noted above. To check whether either is doing anything:
+
+```
+cat /sys/fs/cgroup/user.slice/memory.events   # high = throttle entries, max/oom_kill = backstop fired
+```
+
+A `high` count that climbs during ordinary work means `MemoryHigh` is set too low; `oom_kill` above zero means the backstop did its job.
 
 **Troubleshooting:** See `TROUBLESHOOTING.md` for external monitor and unexpected shutdown issues.
 
