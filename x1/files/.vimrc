@@ -317,7 +317,18 @@ nnoremap <leader>cc :set colorcolumn=<cr>
 "set signcolumn="no"
 "set number! relativenumber!
 
-set tags=./tags
+" gutentags prepends its own bounded tag file (in g:gutentags_cache_dir, set
+" above) to &tags for every buffer it manages, so this global value is only a
+" fallback for everything else. It deliberately omits ./tags: the Nov 2026
+" freeze left a 4.7G / 18.5M-tag file sitting in a repo root, written by a vim
+" that predated the 01714d5 scoping fix, and keeping ./tags on the search path
+" means any such stray gets read straight back in. Point the fallback at the
+" cache dir instead, where the same project indexes to 13M.
+"
+" The glob matches gutentags' naming (mangled project path + '-tags'), which
+" also keeps vim from trying to parse the _wildignore.options file it drops in
+" the same directory.
+set tags=~/.cache/vim/ctags/*-tags
 " rusty-tags on every *.rs write kicked off a second full re-index that
 " stacked on top of gutentags' own run. gutentags (configured above, and
 " bounded by git ls-files) already covers Rust, so this is redundant.
